@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Geiss Web Audio Visualizer</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <canvas id="glCanvas"></canvas>
+    
+    <!-- UI Overlay -->
+    <div id="ui-container">
+        <div id="header">
+            <h1>🎵 Geiss Visualizer</h1>
+            <div id="status">Ready - Upload audio to begin</div>
+        </div>
+        
+        <div id="controls">
+            <!-- File Upload -->
+            <div class="control-group">
+                <label for="audioFile">📁 Audio File</label>
+                <input type="file" id="audioFile" accept=".wav,.mp3,.ogg,.flac,.m4a,audio/*">
+                <button id="btn-mic" class="btn-secondary">🎤 Use Microphone</button>
+            </div>
+            
+            <!-- Playback Controls -->
+            <div class="control-group" id="playback-controls" style="display: none;">
+                <button id="btn-play" class="btn-primary">▶ Play</button>
+                <button id="btn-pause" class="btn-secondary">⏸ Pause</button>
+                <input type="range" id="volume" min="0" max="100" value="70">
+                <span id="volume-label">70%</span>
+            </div>
+            
+            <!-- Visualization Mode -->
+            <div class="control-group">
+                <label>🎨 Visualization Mode</label>
+                <div class="mode-buttons">
+                    <button class="mode-btn active" data-mode="plasma">Plasma</button>
+                    <button class="mode-btn" data-mode="tunnel">Tunnel</button>
+                    <button class="mode-btn" data-mode="particles">Particles</button>
+                </div>
+            </div>
+            
+            <!-- Auto-Cycle -->
+            <div class="control-group">
+                <label class="checkbox-label">
+                    <input type="checkbox" id="auto-cycle">
+                    <span class="checkmark"></span>
+                    🔄 Auto-cycle every 15 seconds
+                </label>
+            </div>
+            
+            <!-- Audio Info -->
+            <div class="control-group" id="audio-info" style="display: none;">
+                <div class="info-row">
+                    <span>Volume:</span>
+                    <div class="bar-container"><div id="volume-bar" class="bar"></div></div>
+                </div>
+                <div class="info-row">
+                    <span>Bass:</span>
+                    <div class="bar-container"><div id="bass-bar" class="bar"></div></div>
+                </div>
+                <div class="info-row">
+                    <span>Mids:</span>
+                    <div class="bar-container"><div id="mids-bar" class="bar"></div></div>
+                </div>
+                <div class="info-row">
+                    <span>Highs:</span>
+                    <div class="bar-container"><div id="highs-bar" class="bar"></div></div>
+                </div>
+                <div class="info-row">
+                    <span>Beat:</span>
+                    <div class="beat-indicator" id="beat-indicator"></div>
+                </div>
+            </div>
+        </div>
+        
+        <div id="footer">
+            <span>64-band FFT • Real-time Analysis • WebGL Shaders</span>
+        </div>
+    </div>
+    
+    <!-- Vertex Shader -->
+    <script id="vertexShader" type="x-shader/x-vertex">
+        attribute vec2 position;
+        void main() {
+            gl_Position = vec4(position, 0.0, 1.0);
+        }
+    </script>
+    
+    <!-- Fragment Shader -->
+    <script id="fragmentShader" type="x-shader/x-fragment">
+        precision highp float;
+        uniform vec2 resolution;
+        uniform float time;
+        uniform float volume;
+        uniform float beat;
+        uniform float bpm;
+        uniform float bands[64];
+        uniform int mode; // 0 = plasma, 1 = tunnel, 2 = particles
+        uniform vec2 mouse;
+        
+        #define PI 3.14159265359
+        #define TAU 6.28318530718
+        
+        // Hash function for pseudo-random numbers
+        float hash(float n) {
+            return fract(sin(n) * 43758.5453123);
+        }
+        
+        float hash2(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        
+        // 2D noise
+        float noise(vec2 x) {
+            vec2 p = floor(x);
+            vec2 f = fract(x);
+            f = f * f * (3.0 - 2.0 * f);
+            float n = p.x + p.y * 57.0;
+            return mix(mix(hash(n), hash(n + 1.0), f.x),
+                       mix(hash(n + 57.0), hash(n + 58.0), f.x), f.y);
+        }
+        
+        // Fractional Brownian Motion
+        float fbm(vec2 p) {
+            float f = 0.0;
+            float w = 0.5;
+            for (int i = 0; i < 6; i++) {
+                f += w * noise(p);
+                p *= 2.0;
+                w *= 0.5;
+            }
+            return f;
+        }
+        
+        // Get frequency band value (0-63)
+        float getBand(int idx) {
+            return bands[idx];
+        }
+        
+        // Get smoothed frequency for continuous index
+        float getBandSmooth(float idx) {
+            int i = int(idx);
+            float f = fract(idx);
+            if (i >= 63) return bands[63];
+            return mix(bands[i], bands[i + 1], f);
+        }
+        
+        // ===== PLASMA MODE =====
+        vec3 plasma(vec2 uv, float t) {
+            // Audio-reactive parameters
+            float bass = bands[0] + bands[1] + bands[2] + bands[3];
+            float mids = 0.0;
+            for (int i = 16; i < 32; i++) mids += bands[i];
+            mids /= 16.0;
+            float highs = 0.0;
+            for (int i = 48; i < 64; i++) highs += bands[i];
+            highs /= 16.0;
+            
+            // Multiple plasma layers
+            float c1 = sin(uv.x * 8.0 + t * 1.5 + fbm(uv * 2.0 + t * 0.5) * 2.0);
+            float c2 = cos(uv.y * 6.0 - t * 1.2 + fbm(uv * 1.8 - t * 0.3) * 2.0);
+            float c3 = sin((uv.x + uv.y) * 5.0 + t * 0.8 + fbm(uv * 3.0) * 1.5);
+            float c4 = cos(length(uv) * 10.0 - t * 2.0 + fbm(uv * 4.0 + t) * 1.0);
+            
+            // Audio reactivity
+            c1 += bass * 0.8;
+            c2 += mids * 0.6;
+            c3 += highs * 0.5;
+            c4 += volume * 0.3;
+            
+            // Combine with Geiss-style coloring
+            vec3 col = vec3(
+                0.5 + 0.5 * sin(c1 * PI + t * 0.3),
+                0.5 + 0.5 * sin(c2 * PI + 2.0 + t * 0.2),
+                0.5 + 0.5 * sin(c3 * PI + 4.0 + t * 0.4)
+            );
+            
+            // Add fourth component for extra depth
+            col += vec3(0.3) * sin(c4 * PI + 1.0);
+            
+            // Beat pulse
+            col *= 1.0 + beat * 0.5;
+            
+            // Neon glow effect
+            col = pow(col, vec3(0.8));
+            col *= 1.5;
+            
+            return col;
+        }
+        
+        // ===== TUNNEL MODE =====
+        vec3 tunnel(vec2 uv, float t) {
+            float r = length(uv);
+            float a = atan(uv.y, uv.x);
+            
+            // Audio-reactive parameters
+            float bass = bands[0] + bands[1] + bands[2] + bands[3];
+            
+            // Beat-reactive expansion
+            float beatPulse = 1.0 + beat * 0.4;
+            
+            // Spiral pattern
+            float spiralCount = 3.0 + bass * 2.0;
+            float spiral = sin(a * spiralCount + t * 2.0 + r * 15.0 * beatPulse);
+            
+            // Concentric rings
+            float ringFreq = 20.0 + bass * 10.0;
+            float rings = sin(r * ringFreq - t * 4.0 * beatPulse);
+            
+            // Frequency-based coloring
+            float bandIdx = mod(floor(r * 64.0), 64.0);
+            float freqVal = getBandSmooth(r * 32.0);
+            
+            // Create tunnel depth
+            float depth = 1.0 / (1.0 + r * 3.0);
+            
+            // Color based on frequency and position
+            vec3 col = vec3(
+                0.5 + 0.5 * rings * spiral + freqVal * 0.5,
+                0.3 + 0.7 * sin(r * 40.0 + t) + bass * 0.3,
+                0.5 + 0.5 * cos(r * 30.0 - t * 1.5) + beat * 0.3
+            );
+            
+            // Add frequency band visualization as rings
+            for (int i = 0; i < 8; i++) {
+                float fi = float(i);
+                float bandR = 0.1 + fi * 0.12;
+                float bandVal = bands[i * 8];
+                float bandRing = smoothstep(0.02, 0.0, abs(r - bandR));
+                col += vec3(bandVal * bandRing * 2.0, bandVal * bandRing, bandVal * bandRing * 0.5);
+            }
+            
+            // Apply depth and beat flash
+            col *= depth * (1.0 + beat * 0.5);
+            
+            // Portal center glow
+            float centerGlow = exp(-r * 5.0) * (0.5 + bass);
+            col += vec3(1.0, 0.5, 0.2) * centerGlow;
+            
+            return col;
+        }
+        
+        // ===== PARTICLES MODE =====
+        vec3 particles(vec2 uv, float t) {
+            vec3 col = vec3(0.0);
+            
+            // Audio analysis
+            float bass = bands[0] + bands[1] + bands[2] + bands[3];
+            float overallEnergy = volume;
+            
+            // Background nebula
+            float nebula = fbm(uv * 3.0 + t * 0.1) * fbm(uv * 2.0 - t * 0.15);
+            col += vec3(0.1, 0.05, 0.2) * nebula * (0.5 + overallEnergy);
+            
+            // Beat-triggered particle bursts
+            float burstIntensity = beat > 0.4 ? beat : 0.0;
+            
+            // Particle system
+            float particleCount = 30.0 + burstIntensity * 70.0;
+            
+            for (float i = 0.0; i < 100.0; i++) {
+                if (i >= particleCount) break;
+                
+                // Particle properties based on index
+                float seed = i * 1.618; // Golden ratio for distribution
+                float angle = seed * TAU + t * (0.5 + hash(seed) * 0.5);
+                
+                // Distance from center varies with beat
+                float baseDist = 0.05 + hash(seed + 1.0) * 0.3;
+                float dist = baseDist + burstIntensity * 0.4 * (1.0 + sin(t * 3.0 + seed));
+                
+                // Particle position
+                vec2 pos = vec2(cos(angle), sin(angle)) * dist;
+                
+                // Add some spiral motion
+                float spiralAngle = angle + dist * 5.0;
+                pos += vec2(cos(spiralAngle), sin(spiralAngle)) * 0.02;
+                
+                // Distance from current pixel to particle
+                float d = length(uv - pos);
+                
+                // Particle size based on frequency
+                float size = 0.003 + bands[int(mod(i, 64.0))] * 0.01;
+                
+                // Particle brightness with glow
+                float brightness = smoothstep(size * 3.0, 0.0, d);
+                brightness += smoothstep(size * 8.0, size * 3.0, d) * 0.3;
+                
+                // Color based on particle index and audio
+                vec3 pCol = vec3(
+                    0.5 + 0.5 * sin(seed * 0.7 + 0.0),
+                    0.5 + 0.5 * sin(seed * 0.7 + 2.0),
+                    0.5 + 0.5 * sin(seed * 0.7 + 4.0)
+                );
+                
+                // Boost brightness on beat
+                brightness *= (1.0 + burstIntensity * 2.0);
+                
+                col += pCol * brightness;
+            }
+            
+            // Add connecting lines between nearby particles (constellation effect)
+            if (beat > 0.3) {
+                for (float i = 0.0; i < 15.0; i++) {
+                    for (float j = i + 1.0; j < 15.0; j++) {
+                        float seed1 = i * 1.618;
+                        float seed2 = j * 1.618;
+                        float angle1 = seed1 * TAU + t * 0.5;
+                        float angle2 = seed2 * TAU + t * 0.5;
+                        float dist1 = 0.1 + hash(seed1) * 0.2;
+                        float dist2 = 0.1 + hash(seed2) * 0.2;
+                        vec2 pos1 = vec2(cos(angle1), sin(angle1)) * dist1;
+                        vec2 pos2 = vec2(cos(angle2), sin(angle2)) * dist2;
+                        
+                        float lineDist = distanceToLine(uv, pos1, pos2);
+                        float lineBrightness = smoothstep(0.005, 0.0, lineDist) * beat * 0.3;
+                        col += vec3(0.3, 0.6, 1.0) * lineBrightness;
+                    }
+                }
+            }
+            
+            // Center burst on strong beats
+            if (beat > 0.6) {
+                float centerBurst = exp(-length(uv) * 10.0) * beat;
+                col += vec3(1.0, 0.8, 0.4) * centerBurst;
+            }
+            
+            return col;
+        }
+        
+        // Helper: distance from point to line segment
+        float distanceToLine(vec2 p, vec2 a, vec2 b) {
+            vec2 pa = p - a;
+            vec2 ba = b - a;
+            float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+            return length(pa - ba * h);
+        }
+        
+        void main() {
+            // Normalized UV coordinates
+            vec2 uv = (gl_FragCoord.xy - 0.5 * resolution.xy) / min(resolution.x, resolution.y);
+            
+            // Global rotation based on time and bass
+            float rotSpeed = 0.1 + bands[0] * 0.3;
+            float angle = time * rotSpeed + beat * 0.5;
+            float s = sin(angle);
+            float c = cos(angle);
+            uv = vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c);
+            
+            // Zoom based on volume
+            uv *= 1.0 + volume * 0.2;
+            
+            vec3 finalCol = vec3(0.0);
+            
+            // Mode selection
+            if (mode == 0) {
+                finalCol = plasma(uv, time);
+            } else if (mode == 1) {
+                finalCol = tunnel(uv, time);
+            } else {
+                finalCol = particles(uv, time);
+            }
+            
+            // Global beat flash
+            finalCol += vec3(beat * 0.15);
+            
+            // Vignette
+            float vig = 1.0 - length(gl_FragCoord.xy / resolution.xy - 0.5) * 0.6;
+            finalCol *= vig;
+            
+            // Tone mapping
+            finalCol = finalCol / (1.0 + finalCol * 0.5);
+            
+            // Gamma correction
+            finalCol = pow(finalCol, vec3(0.4545));
+            
+            gl_FragColor = vec4(finalCol, 1.0);
+        }
+    </script>
+    
+    <script src="visualizer.js"></script>
+</body>
+</html>
